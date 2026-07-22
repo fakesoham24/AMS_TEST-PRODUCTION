@@ -4,7 +4,7 @@ from typing import Optional
 import os
 import re
 import shutil
-from backend.auth import require_admin, hash_password
+from backend.auth import require_admin, require_admin_only, hash_password
 from backend.database import get_db
 from backend.config import UPLOAD_DIR
 
@@ -58,8 +58,8 @@ class CreateUser(BaseModel):
     @field_validator("role")
     @classmethod
     def validate_role(cls, v):
-        if v not in ("admin", "user"):
-            raise ValueError("Role must be 'admin' or 'user'")
+        if v not in ("admin", "user", "manager"):
+            raise ValueError("Role must be 'admin', 'user', or 'manager'")
         return v
 
 
@@ -93,7 +93,7 @@ class UpdateCredentials(BaseModel):
 def admin_dashboard(admin: dict = Depends(require_admin), db=Depends(get_db)):
     cursor = db.cursor()
 
-    total_users = cursor.execute("SELECT COUNT(*) as count FROM users WHERE role = 'user'").fetchone()["count"]
+    total_users = cursor.execute("SELECT COUNT(*) as count FROM users WHERE role IN ('user', 'manager')").fetchone()["count"]
     total_agreements = cursor.execute("SELECT COUNT(*) as count FROM agreements").fetchone()["count"]
     active_agreements = cursor.execute("SELECT COUNT(*) as count FROM agreements WHERE status = 'active'").fetchone()["count"]
     expired_agreements = cursor.execute("SELECT COUNT(*) as count FROM agreements WHERE status = 'expired'").fetchone()["count"]
@@ -105,7 +105,7 @@ def admin_dashboard(admin: dict = Depends(require_admin), db=Depends(get_db)):
         SELECT a.*, aa.company_name, u.username, u.full_name
         FROM agreements a
         LEFT JOIN agreement_analysis aa ON a.id = aa.agreement_id
-        JOIN users u ON a.user_id = u.id
+        LEFT JOIN users u ON a.user_id = u.id
         ORDER BY a.uploaded_at DESC LIMIT 10
     """).fetchall()
 
@@ -124,6 +124,7 @@ def admin_dashboard(admin: dict = Depends(require_admin), db=Depends(get_db)):
 
 @router.get("/users")
 def list_users(admin: dict = Depends(require_admin), db=Depends(get_db)):
+    """Admin and manager can view user list."""
     cursor = db.cursor()
     users = cursor.execute("""
         SELECT u.id, u.username, u.email, u.full_name, u.role, u.is_active, u.created_at,
@@ -138,14 +139,19 @@ def list_users(admin: dict = Depends(require_admin), db=Depends(get_db)):
 
 
 @router.post("/users")
-def create_user(data: CreateUser, admin: dict = Depends(require_admin), db=Depends(get_db)):
+def create_user(data: CreateUser, admin: dict = Depends(require_admin_only), db=Depends(get_db)):
     """Admin-only: create a new user with a @dvconsulting.co.in email."""
     cursor = db.cursor()
 
-    # Check duplicate email
+    # Check duplicate email in users table
     existing = cursor.execute("SELECT id FROM users WHERE email = ?", (data.email,)).fetchone()
     if existing:
         raise HTTPException(status_code=400, detail="Email already registered")
+
+    # Cross-table check: ensure email not used by a consultant
+    consultant_dup = cursor.execute("SELECT id FROM consultants WHERE email = ?", (data.email,)).fetchone()
+    if consultant_dup:
+        raise HTTPException(status_code=400, detail="This email is already registered as a consultant")
 
     # Derive username from email prefix (e.g., john.doe@dvconsulting.co.in → john.doe)
     username = data.email.split("@")[0].lower()
@@ -180,7 +186,8 @@ def create_user(data: CreateUser, admin: dict = Depends(require_admin), db=Depen
 
 
 @router.put("/users/{user_id}")
-def update_user(user_id: int, data: UserUpdate, admin: dict = Depends(require_admin), db=Depends(get_db)):
+def update_user(user_id: int, data: UserUpdate, admin: dict = Depends(require_admin_only), db=Depends(get_db)):
+    """Admin-only: update user role, status, or payment access."""
     cursor = db.cursor()
     user = cursor.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
     if not user:
@@ -195,7 +202,7 @@ def update_user(user_id: int, data: UserUpdate, admin: dict = Depends(require_ad
         updates.append("is_active = ?")
         params.append(1 if data.is_active else 0)
     if data.role is not None:
-        if data.role not in ("admin", "user"):
+        if data.role not in ("admin", "user", "manager"):
             raise HTTPException(status_code=400, detail="Invalid role")
         updates.append("role = ?")
         params.append(data.role)
@@ -215,7 +222,7 @@ def update_user(user_id: int, data: UserUpdate, admin: dict = Depends(require_ad
 def update_user_credentials(
     user_id: int,
     data: UpdateCredentials,
-    admin: dict = Depends(require_admin),
+    admin: dict = Depends(require_admin_only),
     db=Depends(get_db)
 ):
     """Admin-only: update a user's email, full name, and/or password."""
@@ -228,12 +235,17 @@ def update_user_credentials(
     params = []
 
     if data.email is not None:
-        # Check duplicate email (excluding the current user)
+        # Check duplicate email in users table (excluding the current user)
         existing = cursor.execute(
             "SELECT id FROM users WHERE email = ? AND id != ?", (data.email, user_id)
         ).fetchone()
         if existing:
             raise HTTPException(status_code=400, detail="Email already in use by another user")
+
+        # Cross-table check: ensure email not used by a consultant
+        consultant_dup = cursor.execute("SELECT id FROM consultants WHERE email = ?", (data.email,)).fetchone()
+        if consultant_dup:
+            raise HTTPException(status_code=400, detail="This email is already registered as a consultant")
 
         updates.append("email = ?")
         params.append(data.email)
@@ -272,7 +284,8 @@ def update_user_credentials(
 
 
 @router.put("/users/{user_id}/reset-password")
-def reset_password(user_id: int, data: PasswordReset, admin: dict = Depends(require_admin), db=Depends(get_db)):
+def reset_password(user_id: int, data: PasswordReset, admin: dict = Depends(require_admin_only), db=Depends(get_db)):
+    """Admin-only: reset a user's password."""
     if len(data.new_password) < 6:
         raise HTTPException(status_code=400, detail="Password must be at least 6 characters")
 
@@ -289,7 +302,8 @@ def reset_password(user_id: int, data: PasswordReset, admin: dict = Depends(requ
 
 
 @router.delete("/users/{user_id}")
-def delete_user(user_id: int, admin: dict = Depends(require_admin), db=Depends(get_db)):
+def delete_user(user_id: int, admin: dict = Depends(require_admin_only), db=Depends(get_db)):
+    """Admin-only: delete a user account."""
     cursor = db.cursor()
     user = cursor.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
     if not user:

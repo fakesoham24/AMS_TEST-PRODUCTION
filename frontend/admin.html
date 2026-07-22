@@ -1049,6 +1049,7 @@
                     <label>Role</label>
                     <select class="form-input" id="create-role" onchange="toggleCreatePaymentAccess()">
                         <option value="user">User</option>
+                        <option value="manager">Manager</option>
                         <option value="admin">Admin</option>
                     </select>
                 </div>
@@ -1157,8 +1158,15 @@
                 <div class="form-group">
                     <label>Email Address <span style="color:var(--color-danger)">*</span></label>
                     <input type="email" class="form-input" id="add-consultant-email"
-                        placeholder="consultant@example.com" required>
+                        placeholder="consultant@dvconsulting.co.in" required>
                     <span class="field-error" id="add-consultant-email-error"></span>
+                </div>
+                <div class="form-group">
+                    <label>Login Password <span style="color:var(--color-danger)">*</span></label>
+                    <input type="password" class="form-input" id="add-consultant-password"
+                        placeholder="Min 6 characters" required>
+                    <span class="field-error" id="add-consultant-password-error"></span>
+                    <span style="font-size:0.75rem;color:var(--color-text-muted);margin-top:4px;display:block">This password will allow the consultant to log in and view their assigned agreements.</span>
                 </div>
             </div>
             <div class="modal-actions">
@@ -1194,8 +1202,15 @@
                 <div class="form-group">
                     <label>Email Address <span style="color:var(--color-danger)">*</span></label>
                     <input type="email" class="form-input" id="edit-consultant-email"
-                        placeholder="consultant@example.com">
+                        placeholder="consultant@dvconsulting.co.in">
                     <span class="field-error" id="edit-consultant-email-error"></span>
+                </div>
+                <div class="form-group">
+                    <label>Change Password</label>
+                    <input type="password" class="form-input" id="edit-consultant-password"
+                        placeholder="Leave blank to keep current password">
+                    <span class="field-error" id="edit-consultant-password-error"></span>
+                    <span style="font-size:0.75rem;color:var(--color-text-muted);margin-top:4px;display:block">Only fill this if you want to change the consultant's login password.</span>
                 </div>
             </div>
             <div class="modal-actions">
@@ -1458,18 +1473,34 @@
             return div.innerHTML;
         }
 
-        if (user.role !== 'admin') {
+        if (user.role !== 'admin' && user.role !== 'manager') {
             window.location.href = '/dashboard';
-            throw new Error('Not admin');
+            throw new Error('Not admin or manager');
         }
+
+        const isAdminOnly = user.role === 'admin';
+        const isManager = user.role === 'manager';
 
         let allUsers = [];
         let resetUserId = null;
 
         function initUI() {
             document.getElementById('user-name').textContent = user.full_name;
-            document.getElementById('user-role').textContent = user.role;
+            const roleLabels = { admin: 'Admin', manager: 'Manager', consultant: 'Consultant', user: 'User' };
+            document.getElementById('user-role').textContent = roleLabels[user.role] || user.role;
             document.getElementById('user-avatar').textContent = user.full_name.charAt(0).toUpperCase();
+
+            // Manager: hide Users tab and Credentials sub-tab
+            if (isManager) {
+                const usersTab = document.querySelector('[data-tab="users"]');
+                if (usersTab) usersTab.style.display = 'none';
+                document.getElementById('tab-users').style.display = 'none';
+                // Auto-switch to consultants tab
+                switchTab('consultants');
+                // Hide credentials sub-tab button
+                const credTab = document.querySelector('[data-subtab="credentials"]');
+                if (credTab) credTab.style.display = 'none';
+            }
         }
 
         async function loadDashboard() {
@@ -1526,7 +1557,7 @@
                     <td>${u.id}</td>
                     <td><strong>${u.email}</strong></td>
                     <td>${u.full_name}</td>
-                    <td><span class="badge ${u.role === 'admin' ? 'badge-active' : 'badge-pending'}">${u.role}</span></td>
+                    <td><span class="badge ${u.role === 'admin' ? 'badge-active' : u.role === 'manager' ? 'badge-renewal-approved' : 'badge-pending'}">${u.role}</span></td>
                     <td><span class="badge ${u.is_active ? 'badge-active' : 'badge-expired'}">${u.is_active ? 'Active' : 'Disabled'}</span></td>
                     <td>${u.agreement_count}</td>
                     <td>${formatDate(u.created_at)}</td>
@@ -3283,6 +3314,7 @@
             document.getElementById('add-consultant-name').value = '';
             document.getElementById('add-consultant-designation').value = '';
             document.getElementById('add-consultant-email').value = '';
+            document.getElementById('add-consultant-password').value = '';
             document.querySelectorAll('#add-consultant-modal .field-error').forEach(el => el.textContent = '');
             document.getElementById('add-consultant-modal').classList.add('open');
         }
@@ -3295,6 +3327,7 @@
             const name = (document.getElementById('add-consultant-name').value || '').trim();
             const designation = document.getElementById('add-consultant-designation').value;
             const email = (document.getElementById('add-consultant-email').value || '').trim().toLowerCase();
+            const password = document.getElementById('add-consultant-password').value;
 
             // Validation
             let valid = true;
@@ -3312,6 +3345,10 @@
                 document.getElementById('add-consultant-email-error').textContent = 'Please enter a valid email address';
                 valid = false;
             }
+            if (!password || password.length < 6) {
+                document.getElementById('add-consultant-password-error').textContent = 'Password must be at least 6 characters';
+                valid = false;
+            }
             if (!valid) return;
 
             const btn = document.getElementById('add-consultant-btn');
@@ -3319,7 +3356,7 @@
             btn.textContent = 'Adding...';
 
             try {
-                await api.post('/consultants/', { name, designation, email });
+                await api.post('/consultants/', { name, designation, email, password });
                 showToast('Consultant added successfully', 'success');
                 closeAddConsultantModal();
                 loadConsultants();
@@ -3336,6 +3373,7 @@
             document.getElementById('edit-consultant-name').value = name;
             document.getElementById('edit-consultant-designation').value = designation;
             document.getElementById('edit-consultant-email').value = email;
+            document.getElementById('edit-consultant-password').value = '';
             document.querySelectorAll('#edit-consultant-modal .field-error').forEach(el => el.textContent = '');
             document.getElementById('edit-consultant-modal').classList.add('open');
         }
@@ -3349,6 +3387,7 @@
             const name = (document.getElementById('edit-consultant-name').value || '').trim();
             const designation = document.getElementById('edit-consultant-designation').value;
             const email = (document.getElementById('edit-consultant-email').value || '').trim().toLowerCase();
+            const password = document.getElementById('edit-consultant-password').value;
 
             let valid = true;
             document.querySelectorAll('#edit-consultant-modal .field-error').forEach(el => el.textContent = '');
@@ -3361,12 +3400,17 @@
                 document.getElementById('edit-consultant-email-error').textContent = 'Please enter a valid email address';
                 valid = false;
             }
+            if (password && password.length < 6) {
+                document.getElementById('edit-consultant-password-error').textContent = 'Password must be at least 6 characters';
+                valid = false;
+            }
             if (!valid) return;
 
             const updateData = {};
             if (name) updateData.name = name;
             if (designation) updateData.designation = designation;
             if (email) updateData.email = email;
+            if (password) updateData.password = password;
 
             const btn = document.getElementById('edit-consultant-btn');
             btn.disabled = true;

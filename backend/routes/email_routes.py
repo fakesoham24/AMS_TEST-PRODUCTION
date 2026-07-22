@@ -10,7 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Query
 from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, field_validator
 from typing import Optional, List
-from backend.auth import require_admin, get_current_user, decode_token
+from backend.auth import require_admin, require_admin_only, get_current_user, decode_token
 from backend.database import get_db
 from backend.config import PROFORMA_DIR, APP_URL
 from backend.email_service import (
@@ -136,7 +136,7 @@ class SendEmailRequest(BaseModel):
 # ==========================================
 @router.get("/settings")
 def get_email_settings(
-    current_user: dict = Depends(require_admin),
+    current_user: dict = Depends(require_admin_only),
     db=Depends(get_db)
 ):
     cursor = db.cursor()
@@ -189,7 +189,7 @@ def get_email_settings(
 @router.put("/credentials")
 def update_credentials(
     data: CredentialsUpdate,
-    current_user: dict = Depends(require_admin),
+    current_user: dict = Depends(require_admin_only),
     db=Depends(get_db)
 ):
     cursor = db.cursor()

@@ -177,10 +177,11 @@
 
         function initUI() {
             document.getElementById('user-name').textContent = user.full_name;
-            document.getElementById('user-role').textContent = user.role;
+            const roleLabels = { admin: 'Admin', manager: 'Manager', consultant: 'Consultant', user: 'User' };
+            document.getElementById('user-role').textContent = roleLabels[user.role] || user.role;
             document.getElementById('user-avatar').textContent = user.full_name.charAt(0).toUpperCase();
 
-            if (user.role === 'admin') {
+            if (user.role === 'admin' || user.role === 'manager') {
                 document.getElementById('admin-nav-section').style.display = 'block';
             }
         }

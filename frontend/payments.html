@@ -171,12 +171,13 @@
 
         function initUI() {
             document.getElementById('user-name').textContent = user.full_name;
-            document.getElementById('user-role').textContent = user.role;
+            const roleLabels = { admin: 'Admin', manager: 'Manager', consultant: 'Consultant', user: 'User' };
+            document.getElementById('user-role').textContent = roleLabels[user.role] || user.role;
             document.getElementById('user-avatar').textContent = user.full_name.charAt(0).toUpperCase();
-            if (user.role === 'admin') {
+            if (user.role === 'admin' || user.role === 'manager') {
                 document.getElementById('admin-nav-section').style.display = 'block';
                 document.getElementById('export-excel-btn').style.display = '';
-                // Show email status column for admin
+                // Show email status column for admin/manager
                 document.querySelectorAll('.email-col-header').forEach(el => el.style.display = '');
             }
         }
@@ -373,7 +374,7 @@
             empty.style.display = 'none';
 
             // HR user: global payment access but not admin — disable company name navigation
-            const isHrUser = user.global_payment_access && user.role !== 'admin';
+            const isHrUser = user.global_payment_access && user.role !== 'admin' && user.role !== 'manager';
 
             let totalAmount = 0, totalGst = 0, totalTds = 0, totalNet = 0;
 
@@ -396,7 +397,7 @@
 
                 // Email open tracking status (admin-only column)
                 let emailHtml = '';
-                if (user.role === 'admin') {
+                if (user.role === 'admin' || user.role === 'manager') {
                     if (p.email_sent) {
                         emailHtml = `<td style="text-align:center"><span class="email-status-dot sm ${p.email_opened ? 'opened' : 'pending'}" title="${p.email_opened ? 'Opened' : 'Pending'}"></span></td>`;
                     } else {
@@ -431,7 +432,7 @@
             }).join('');
 
             const currency = (filtered.length > 0 && filtered[0].currency) || '₹';
-            const extraCols = user.role === 'admin' ? 1 : 0;
+            const extraCols = (user.role === 'admin' || user.role === 'manager') ? 1 : 0;
             const totalRow = `
                 <tr class="total-row">
                     <td class="plan-name" colspan="3">Total — ${viewMode === 'year' ? selectedYear : MONTH_FULL[selectedMonth] + ' ' + selectedYear}</td>
@@ -454,8 +455,8 @@
             e.stopPropagation();
 
             // Show confirmation popup
-            const isAdmin = user && user.role === 'admin';
-            const confirmMsg = isAdmin
+            const isAdminOrManager = user && (user.role === 'admin' || user.role === 'manager');
+            const confirmMsg = isAdminOrManager
                 ? 'Are you sure you want to mark this payment as paid? A thank you email will be sent to the company automatically.'
                 : 'Are you sure you want to mark this payment as paid?';
 
@@ -473,7 +474,7 @@
                 const result = await api.put(`/payments/${paymentId}/mark-paid`);
 
                 // Only send thank you email if marking as paid (not toggling back to pending) and user is admin
-                if (result.status === 'paid' && isAdmin && result.agreement_id) {
+                if (result.status === 'paid' && isAdminOrManager && result.agreement_id) {
                     try {
                         const emailResult = await api.post('/email/send-thankyou', {
                             payment_id: result.payment_id || paymentId,

@@ -570,9 +570,10 @@
 
         function initUI() {
             document.getElementById('user-name').textContent = user.full_name;
-            document.getElementById('user-role').textContent = user.role;
+            const roleLabels = { admin: 'Admin', manager: 'Manager', consultant: 'Consultant', user: 'User' };
+            document.getElementById('user-role').textContent = roleLabels[user.role] || user.role;
             document.getElementById('user-avatar').textContent = user.full_name.charAt(0).toUpperCase();
-            if (user.role === 'admin') {
+            if (user.role === 'admin' || user.role === 'manager') {
                 document.getElementById('admin-nav-section').style.display = 'block';
             }
         }
@@ -927,8 +928,8 @@
         // Mark Payment Plan as Paid
         // ========================
         async function markPlanPaid(index) {
-            const isAdmin = user && user.role === 'admin';
-            const confirmMsg = isAdmin
+            const isAdminOrManager = user && (user.role === 'admin' || user.role === 'manager');
+            const confirmMsg = isAdminOrManager
                 ? 'Are you sure you want to mark this plan as paid? A thank you email will be sent to the company automatically.'
                 : 'Are you sure you want to mark this plan as paid?';
 
@@ -952,8 +953,8 @@
                     analysisData.payment_plans = JSON.stringify(result.plans);
                 }
 
-                // Send thank you email if status is Paid, user is admin, and we have payment_id
-                if (result.status === 'Paid' && isAdmin && result.payment_id) {
+                // Send thank you email if status is Paid, user is admin/manager, and we have payment_id
+                if (result.status === 'Paid' && isAdminOrManager && result.payment_id) {
                     try {
                         const emailResult = await api.post('/email/send-thankyou', {
                             payment_id: result.payment_id,

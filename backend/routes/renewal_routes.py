@@ -29,7 +29,7 @@ def list_renewals(
     now = datetime.now()
 
     # Build query based on role
-    if current_user["role"] == "admin":
+    if current_user["role"] in ("admin", "manager"):
         query = """
             SELECT a.id, a.status, a.renewal_status, a.renewal_increase_percent,
                    aa.company_name, aa.effective_date, aa.expiry_date,
@@ -39,6 +39,17 @@ def list_renewals(
             WHERE 1=1
         """
         params = []
+    elif current_user["role"] == "consultant":
+        query = """
+            SELECT DISTINCT a.id, a.status, a.renewal_status, a.renewal_increase_percent,
+                   aa.company_name, aa.effective_date, aa.expiry_date,
+                   aa.payment_plans, aa.currency, aa.contact_person
+            FROM agreements a
+            LEFT JOIN agreement_analysis aa ON a.id = aa.agreement_id
+            JOIN agreement_consultants ac ON a.id = ac.agreement_id
+            WHERE ac.consultant_id = ?
+        """
+        params = [current_user.get("consultant_id")]
     else:
         query = """
             SELECT a.id, a.status, a.renewal_status, a.renewal_increase_percent,
@@ -154,7 +165,7 @@ def approve_renewal(
 
     if not agreement:
         raise HTTPException(status_code=404, detail="Agreement not found")
-    if current_user["role"] != "admin" and agreement["user_id"] != current_user["id"]:
+    if current_user["role"] not in ("admin", "manager") and agreement["user_id"] != current_user["id"]:
         raise HTTPException(status_code=403, detail="Access denied")
 
     # Get analysis data
@@ -309,7 +320,7 @@ def reject_renewal(
 
     if not agreement:
         raise HTTPException(status_code=404, detail="Agreement not found")
-    if current_user["role"] != "admin" and agreement["user_id"] != current_user["id"]:
+    if current_user["role"] not in ("admin", "manager") and agreement["user_id"] != current_user["id"]:
         raise HTTPException(status_code=403, detail="Access denied")
 
     cursor.execute(
@@ -350,7 +361,7 @@ def update_renewal_increase(
 
     if not agreement:
         raise HTTPException(status_code=404, detail="Agreement not found")
-    if current_user["role"] != "admin" and agreement["user_id"] != current_user["id"]:
+    if current_user["role"] not in ("admin", "manager") and agreement["user_id"] != current_user["id"]:
         raise HTTPException(status_code=403, detail="Access denied")
 
     if data.renewal_increase_percent is None:
