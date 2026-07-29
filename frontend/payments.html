@@ -171,13 +171,12 @@
 
         function initUI() {
             document.getElementById('user-name').textContent = user.full_name;
-            const roleLabels = { admin: 'Admin', manager: 'Manager', consultant: 'Consultant', user: 'User' };
-            document.getElementById('user-role').textContent = roleLabels[user.role] || user.role;
+            document.getElementById('user-role').textContent = user.role;
             document.getElementById('user-avatar').textContent = user.full_name.charAt(0).toUpperCase();
-            if (user.role === 'admin' || user.role === 'manager') {
+            if (user.role === 'admin') {
                 document.getElementById('admin-nav-section').style.display = 'block';
                 document.getElementById('export-excel-btn').style.display = '';
-                // Show email status column for admin/manager
+                // Show email status column for admin
                 document.querySelectorAll('.email-col-header').forEach(el => el.style.display = '');
             }
         }
@@ -307,13 +306,16 @@
 
         // Render summary cards
         function renderSummary(filtered) {
-            const monthTotal = filtered.reduce((sum, p) => sum + (p.amount || 0), 0);
-            const monthPaid = filtered.filter(p => p.status === 'paid').reduce((sum, p) => sum + (p.amount || 0), 0);
-            const monthPending = filtered.filter(p => p.status !== 'paid').reduce((sum, p) => sum + (p.amount || 0), 0);
+            // Exclude only pending payments from terminated agreements (paid ones still count)
+            const activeFiltered = filtered.filter(p => !((p.agreement_status || 'active') === 'terminated' && p.status !== 'paid'));
+            const monthTotal = activeFiltered.reduce((sum, p) => sum + (p.amount || 0), 0);
+            const monthPaid = activeFiltered.filter(p => p.status === 'paid').reduce((sum, p) => sum + (p.amount || 0), 0);
+            const monthPending = activeFiltered.filter(p => p.status !== 'paid').reduce((sum, p) => sum + (p.amount || 0), 0);
 
             // Year total (all months)
             const yearPayments = allPayments.filter(p => {
                 if (!p.due_date) return false;
+                if ((p.agreement_status || 'active') === 'terminated' && p.status !== 'paid') return false;
                 try { return new Date(p.due_date).getFullYear() === selectedYear; } catch(e) { return false; }
             });
             const yearTotal = yearPayments.reduce((sum, p) => sum + (p.amount || 0), 0);
@@ -374,22 +376,26 @@
             empty.style.display = 'none';
 
             // HR user: global payment access but not admin — disable company name navigation
-            const isHrUser = user.global_payment_access && user.role !== 'admin' && user.role !== 'manager';
+            const isHrUser = user.global_payment_access && user.role !== 'admin';
 
             let totalAmount = 0, totalGst = 0, totalTds = 0, totalNet = 0;
 
             const rows = filtered.map(p => {
+                const isTerminated = (p.agreement_status || 'active') === 'terminated';
+                const isPaid = p.status === 'paid';
                 const amount = p.amount || 0;
                 const gst = p.gst || 0;
                 const tds = p.tds || 0;
                 const net = p.net || amount;
-                totalAmount += amount;
-                totalGst += gst;
-                totalTds += tds;
-                totalNet += net;
+                // Only add to totals if not terminated, or if terminated but paid
+                if (!isTerminated || isPaid) {
+                    totalAmount += amount;
+                    totalGst += gst;
+                    totalTds += tds;
+                    totalNet += net;
+                }
 
                 const currency = p.currency || '₹';
-                const isPaid = p.status === 'paid';
 
                 const statusHtml = isPaid
                     ? `<span class="badge badge-paid">Paid</span>`
@@ -397,7 +403,7 @@
 
                 // Email open tracking status (admin-only column)
                 let emailHtml = '';
-                if (user.role === 'admin' || user.role === 'manager') {
+                if (user.role === 'admin') {
                     if (p.email_sent) {
                         emailHtml = `<td style="text-align:center"><span class="email-status-dot sm ${p.email_opened ? 'opened' : 'pending'}" title="${p.email_opened ? 'Opened' : 'Pending'}"></span></td>`;
                     } else {
@@ -410,12 +416,17 @@
                     : `<button class="btn-mark-paid" onclick="markPaymentPaid(${p.payment_id}, event)">Mark Paid</button>`;
 
                 // Company name cell: clickable for admin/regular users, plain text for HR users
+                const terminatedLabel = isTerminated ? '<span class="terminated-label">Terminated</span>' : '';
                 const companyTd = isHrUser
-                    ? `<td class="plan-name" style="cursor:default;color:var(--color-text-primary)">${p.company_name}</td>`
-                    : `<td class="plan-name" onclick="window.location.href='/agreement/${p.agreement_id}'" style="cursor:pointer">${p.company_name}</td>`;
+                    ? `<td class="plan-name" style="cursor:default;color:var(--color-text-primary)">${p.company_name}${terminatedLabel}</td>`
+                    : `<td class="plan-name" onclick="window.location.href='/agreement/${p.agreement_id}'" style="cursor:pointer">${p.company_name}${terminatedLabel}</td>`;
+
+                const actionHtmlFinal = isTerminated
+                    ? `<span style="color:var(--color-text-muted);font-size:0.78rem">—</span>`
+                    : actionHtml;
 
                 return `
-                    <tr>
+                    <tr class="${isTerminated ? 'payment-row-terminated' : ''}">
                         ${companyTd}
                         <td>AG-${String(p.agreement_id).padStart(4, '0')}</td>
                         <td>${p.plan_name || '\u2014'}</td>
@@ -426,13 +437,13 @@
                         <td>${formatDate(p.due_date)}</td>
                         <td>${statusHtml}</td>
                         ${emailHtml}
-                        <td>${actionHtml}</td>
+                        <td>${actionHtmlFinal}</td>
                     </tr>
                 `;
             }).join('');
 
             const currency = (filtered.length > 0 && filtered[0].currency) || '₹';
-            const extraCols = (user.role === 'admin' || user.role === 'manager') ? 1 : 0;
+            const extraCols = user.role === 'admin' ? 1 : 0;
             const totalRow = `
                 <tr class="total-row">
                     <td class="plan-name" colspan="3">Total — ${viewMode === 'year' ? selectedYear : MONTH_FULL[selectedMonth] + ' ' + selectedYear}</td>
@@ -455,8 +466,8 @@
             e.stopPropagation();
 
             // Show confirmation popup
-            const isAdminOrManager = user && (user.role === 'admin' || user.role === 'manager');
-            const confirmMsg = isAdminOrManager
+            const isAdmin = user && user.role === 'admin';
+            const confirmMsg = isAdmin
                 ? 'Are you sure you want to mark this payment as paid? A thank you email will be sent to the company automatically.'
                 : 'Are you sure you want to mark this payment as paid?';
 
@@ -474,7 +485,7 @@
                 const result = await api.put(`/payments/${paymentId}/mark-paid`);
 
                 // Only send thank you email if marking as paid (not toggling back to pending) and user is admin
-                if (result.status === 'paid' && isAdminOrManager && result.agreement_id) {
+                if (result.status === 'paid' && isAdmin && result.agreement_id) {
                     try {
                         const emailResult = await api.post('/email/send-thankyou', {
                             payment_id: result.payment_id || paymentId,

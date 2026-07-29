@@ -34,22 +34,6 @@ const Auth = {
         const user = this.getUser();
         return user && user.role === 'admin';
     },
-    isManager() {
-        const user = this.getUser();
-        return user && user.role === 'manager';
-    },
-    isConsultant() {
-        const user = this.getUser();
-        return user && user.role === 'consultant';
-    },
-    isAdminOrManager() {
-        const user = this.getUser();
-        return user && (user.role === 'admin' || user.role === 'manager');
-    },
-    getRole() {
-        const user = this.getUser();
-        return user ? user.role : null;
-    },
     requireAuth() {
         if (!this.isLoggedIn()) {
             window.location.href = '/login';

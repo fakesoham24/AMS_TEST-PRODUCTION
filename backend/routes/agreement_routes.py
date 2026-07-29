@@ -20,23 +20,6 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/agreements", tags=["Agreements"])
 
-
-def _check_agreement_access(current_user: dict, agreement, db):
-    """Check if the current user has access to an agreement.
-    Admin/Manager: access all. Consultant: access only assigned agreements.
-    User: access only own agreements."""
-    if current_user["role"] in ("admin", "manager"):
-        return True
-    if current_user["role"] == "consultant":
-        cursor = db.cursor()
-        assigned = cursor.execute(
-            "SELECT id FROM agreement_consultants WHERE agreement_id = ? AND consultant_id = ?",
-            (agreement["id"], current_user.get("consultant_id"))
-        ).fetchone()
-        return assigned is not None
-    # Regular user — must own the agreement
-    return agreement["user_id"] == current_user["id"]
-
 # S12: In-memory analysis status tracker for background AI processing
 # Structure: { agreement_id: { "status": "processing"|"completed"|"failed", "progress": 0-100, "message": "..." } }
 _analysis_status = {}
@@ -266,14 +249,6 @@ async def upload_agreement(
                 "progress": 30,
                 "message": "Text extracted. Starting AI analysis..."
             }
-
-        # Auto-assign consultant to agreement if uploader is a consultant
-        if current_user.get("role") == "consultant" and current_user.get("consultant_id"):
-            cursor.execute(
-                "INSERT OR IGNORE INTO agreement_consultants (agreement_id, consultant_id) VALUES (?, ?)",
-                (agreement_id, current_user["consultant_id"])
-            )
-            db.commit()
 
         # Launch AI analysis as a background task
         background_tasks.add_task(
@@ -702,14 +677,6 @@ async def manual_upload_agreement(
         # Generate notifications
         _generate_notifications(cursor, db, current_user["id"], agreement_id, analysis)
 
-        # Auto-assign consultant to agreement if uploader is a consultant
-        if current_user.get("role") == "consultant" and current_user.get("consultant_id"):
-            cursor.execute(
-                "INSERT OR IGNORE INTO agreement_consultants (agreement_id, consultant_id) VALUES (?, ?)",
-                (agreement_id, current_user["consultant_id"])
-            )
-            db.commit()
-
         return {
             "message": "Agreement uploaded successfully (manual entry)",
             "agreement_id": agreement_id
@@ -904,8 +871,7 @@ def list_agreements(
 ):
     cursor = db.cursor()
 
-    if current_user["role"] in ("admin", "manager"):
-        # Admin/Manager see ALL agreements
+    if current_user["role"] == "admin":
         query = """
             SELECT a.*, aa.company_name, aa.effective_date, aa.expiry_date,
                    aa.payment_type, aa.payment_amount, aa.payment_frequency,
@@ -915,20 +881,7 @@ def list_agreements(
             WHERE 1=1
         """
         params = []
-    elif current_user["role"] == "consultant":
-        # Consultant sees only agreements assigned to them
-        query = """
-            SELECT DISTINCT a.*, aa.company_name, aa.effective_date, aa.expiry_date,
-                   aa.payment_type, aa.payment_amount, aa.payment_frequency,
-                   aa.payment_plans, aa.renewal_due_date, aa.auto_renewal, aa.currency
-            FROM agreements a
-            LEFT JOIN agreement_analysis aa ON a.id = aa.agreement_id
-            JOIN agreement_consultants ac ON a.id = ac.agreement_id
-            WHERE ac.consultant_id = ?
-        """
-        params = [current_user.get("consultant_id")]
     else:
-        # Regular user sees only own agreements
         query = """
             SELECT a.*, aa.company_name, aa.effective_date, aa.expiry_date,
                    aa.payment_type, aa.payment_amount, aa.payment_frequency,
@@ -969,7 +922,7 @@ def _auto_expire_agreements(cursor, db, agreements_list):
     changed = False
 
     for a in agreements_list:
-        if a.get("status") == "expired":
+        if a.get("status") in ("expired", "terminated"):
             continue
 
         end_date_str = a.get("expiry_date") or ""
@@ -1031,8 +984,8 @@ def get_agreement(
     if not agreement:
         raise HTTPException(status_code=404, detail="Agreement not found")
 
-    # Access check: admin/manager see all, consultant sees assigned, user sees own
-    if not _check_agreement_access(current_user, dict(agreement), db):
+    # Ownership check
+    if current_user["role"] != "admin" and agreement["user_id"] != current_user["id"]:
         raise HTTPException(status_code=403, detail="Access denied")
 
     # Mark as viewed (remove "New" label)
@@ -1067,7 +1020,7 @@ def update_analysis(
 
     if not agreement:
         raise HTTPException(status_code=404, detail="Agreement not found")
-    if not _check_agreement_access(current_user, dict(agreement), db):
+    if current_user["role"] != "admin" and agreement["user_id"] != current_user["id"]:
         raise HTTPException(status_code=403, detail="Access denied")
 
     # Build dynamic update
@@ -1154,7 +1107,7 @@ def mark_plan_paid(
 
     if not agreement:
         raise HTTPException(status_code=404, detail="Agreement not found")
-    if not _check_agreement_access(current_user, dict(agreement), db):
+    if current_user["role"] != "admin" and agreement["user_id"] != current_user["id"]:
         raise HTTPException(status_code=403, detail="Access denied")
 
     # Get current analysis
@@ -1243,12 +1196,52 @@ def update_status(
 
     if not agreement:
         raise HTTPException(status_code=404, detail="Agreement not found")
-    if not _check_agreement_access(current_user, dict(agreement), db):
+    if current_user["role"] != "admin" and agreement["user_id"] != current_user["id"]:
         raise HTTPException(status_code=403, detail="Access denied")
 
     cursor.execute("UPDATE agreements SET status = ? WHERE id = ?", (data.status, agreement_id))
     db.commit()
     return {"message": "Status updated"}
+
+
+@router.put("/{agreement_id}/terminate")
+def terminate_agreement(
+    agreement_id: int,
+    current_user: dict = Depends(get_current_user),
+    db=Depends(get_db)
+):
+    """Terminate an agreement — stops all payments, emails, and renewals."""
+    cursor = db.cursor()
+    agreement = cursor.execute("SELECT * FROM agreements WHERE id = ?", (agreement_id,)).fetchone()
+
+    if not agreement:
+        raise HTTPException(status_code=404, detail="Agreement not found")
+    if current_user["role"] != "admin" and agreement["user_id"] != current_user["id"]:
+        raise HTTPException(status_code=403, detail="Access denied")
+    if agreement["status"] == "terminated":
+        raise HTTPException(status_code=400, detail="Agreement is already terminated")
+
+    # Set status to terminated
+    cursor.execute("UPDATE agreements SET status = 'terminated' WHERE id = ?", (agreement_id,))
+
+    # Create notification
+    analysis = cursor.execute(
+        "SELECT company_name FROM agreement_analysis WHERE agreement_id = ?", (agreement_id,)
+    ).fetchone()
+    company = analysis["company_name"] if analysis else "Unknown"
+
+    cursor.execute(
+        "INSERT INTO notifications (user_id, agreement_id, title, message, type) VALUES (?, ?, ?, ?, ?)",
+        (
+            current_user["id"], agreement_id,
+            "Agreement Terminated",
+            f"Agreement with {company} has been terminated. All payments, emails, and renewals for this agreement have been stopped.",
+            "warning"
+        )
+    )
+
+    db.commit()
+    return {"message": f"Agreement with {company} has been terminated successfully."}
 
 
 @router.delete("/{agreement_id}")
@@ -1262,7 +1255,7 @@ def delete_agreement(
 
     if not agreement:
         raise HTTPException(status_code=404, detail="Agreement not found")
-    if not _check_agreement_access(current_user, dict(agreement), db):
+    if current_user["role"] != "admin" and agreement["user_id"] != current_user["id"]:
         raise HTTPException(status_code=403, detail="Access denied")
 
     # Delete file — resolve to absolute path for reliability
@@ -1303,7 +1296,7 @@ def get_agreement_document(
 
     if not agreement:
         raise HTTPException(status_code=404, detail="Agreement not found")
-    if not _check_agreement_access(current_user, dict(agreement), db):
+    if current_user["role"] != "admin" and agreement["user_id"] != current_user["id"]:
         raise HTTPException(status_code=403, detail="Access denied")
 
     file_path = agreement["file_path"]
@@ -1337,18 +1330,8 @@ def update_payment_status(
 
     if not payment:
         raise HTTPException(status_code=404, detail="Payment not found")
-    if current_user["role"] not in ("admin", "manager") and payment["user_id"] != current_user["id"]:
-        # For consultants, check assignment
-        if current_user["role"] == "consultant":
-            cursor2 = db.cursor()
-            assigned = cursor2.execute(
-                "SELECT id FROM agreement_consultants WHERE agreement_id = ? AND consultant_id = ?",
-                (payment["agreement_id"], current_user.get("consultant_id"))
-            ).fetchone()
-            if not assigned:
-                raise HTTPException(status_code=403, detail="Access denied")
-        elif payment["user_id"] != current_user["id"]:
-            raise HTTPException(status_code=403, detail="Access denied")
+    if current_user["role"] != "admin" and payment["user_id"] != current_user["id"]:
+        raise HTTPException(status_code=403, detail="Access denied")
 
     new_status = "pending" if payment["status"] == "paid" else "paid"
     paid_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S") if new_status == "paid" else None

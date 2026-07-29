@@ -19,9 +19,9 @@ def export_payments_excel(
     current_user: dict = Depends(get_current_user),
     db=Depends(get_db),
 ):
-    """Export filtered payments to an Excel (.xlsx) file. Admin/Manager only."""
-    # Admin/Manager guard
-    if current_user["role"] not in ("admin", "manager"):
+    """Export filtered payments to an Excel (.xlsx) file. Admin only."""
+    # Admin-only guard
+    if current_user["role"] != "admin":
         raise HTTPException(status_code=403, detail="Export is restricted to administrators")
 
     import json
@@ -31,7 +31,7 @@ def export_payments_excel(
     cursor = db.cursor()
 
     # Build query based on role
-    if current_user["role"] in ("admin", "manager") or current_user.get("global_payment_access"):
+    if current_user["role"] == "admin" or current_user.get("global_payment_access"):
         query = """
             SELECT p.id as payment_id, p.agreement_id, p.due_date, p.amount, p.status, p.paid_at,
                    aa.company_name, aa.currency, aa.payment_plans
@@ -272,8 +272,8 @@ def export_agreements_excel(
     current_user: dict = Depends(get_current_user),
     db=Depends(get_db),
 ):
-    """Export filtered agreements to an Excel (.xlsx) file. Admin/Manager only."""
-    if current_user["role"] not in ("admin", "manager"):
+    """Export filtered agreements to an Excel (.xlsx) file. Admin only."""
+    if current_user["role"] != "admin":
         raise HTTPException(status_code=403, detail="Export is restricted to administrators")
 
     import json

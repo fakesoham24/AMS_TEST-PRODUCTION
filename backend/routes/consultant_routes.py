@@ -1,19 +1,16 @@
 """
 Consultant Routes — CRUD for consultant persons and agreement-consultant assignments.
-Admin/Manager for managing consultants; all users can assign consultants to agreements.
+Admin-only for managing consultants; all users can assign consultants to agreements.
 """
 import re
 from datetime import datetime
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, field_validator
 from typing import List, Optional
-from backend.auth import get_current_user, require_admin, hash_password
+from backend.auth import get_current_user, require_admin
 from backend.database import get_db
 
 router = APIRouter(prefix="/api/consultants", tags=["Consultants"])
-
-# Allowed email domain — must match auth_routes.py
-ALLOWED_EMAIL_DOMAIN = "@dvconsulting.co.in"
 
 # Valid designation options
 VALID_DESIGNATIONS = [
@@ -34,7 +31,6 @@ class ConsultantCreate(BaseModel):
     name: str
     designation: str
     email: str
-    password: str  # Required for consultant login
 
     @field_validator("name")
     @classmethod
@@ -61,19 +57,13 @@ class ConsultantCreate(BaseModel):
         pattern = r'^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$'
         if not re.match(pattern, v):
             raise ValueError("Please enter a valid email address")
-        # Enforce domain restriction
-        if not v.endswith(ALLOWED_EMAIL_DOMAIN):
-            raise ValueError(f"Only {ALLOWED_EMAIL_DOMAIN} email addresses are allowed")
+        # Block obviously fake/disposable patterns
         local_part = v.split("@")[0]
+        domain = v.split("@")[1]
         if len(local_part) < 2:
             raise ValueError("Email local part is too short")
-        return v
-
-    @field_validator("password")
-    @classmethod
-    def validate_password(cls, v):
-        if len(v) < 6:
-            raise ValueError("Password must be at least 6 characters")
+        if domain.count(".") < 1:
+            raise ValueError("Please enter a valid email domain")
         return v
 
 
@@ -81,7 +71,6 @@ class ConsultantUpdate(BaseModel):
     name: Optional[str] = None
     designation: Optional[str] = None
     email: Optional[str] = None
-    password: Optional[str] = None  # Optional — change password
 
     @field_validator("name")
     @classmethod
@@ -109,19 +98,9 @@ class ConsultantUpdate(BaseModel):
             pattern = r'^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$'
             if not re.match(pattern, v):
                 raise ValueError("Please enter a valid email address")
-            # Enforce domain restriction
-            if not v.endswith(ALLOWED_EMAIL_DOMAIN):
-                raise ValueError(f"Only {ALLOWED_EMAIL_DOMAIN} email addresses are allowed")
             local_part = v.split("@")[0]
             if len(local_part) < 2:
                 raise ValueError("Email local part is too short")
-        return v
-
-    @field_validator("password")
-    @classmethod
-    def validate_password(cls, v):
-        if v is not None and len(v) < 6:
-            raise ValueError("Password must be at least 6 characters")
         return v
 
 
@@ -137,7 +116,7 @@ class AssignConsultants(BaseModel):
 
 
 # ==========================================
-# Admin/Manager: CRUD for Consultant Persons
+# Admin-only: CRUD for Consultant Persons
 # ==========================================
 
 @router.get("/")
@@ -145,7 +124,7 @@ def list_consultants(
     admin: dict = Depends(require_admin),
     db=Depends(get_db),
 ):
-    """List all consultants with full details (admin/manager only)."""
+    """List all consultants with full details (admin only)."""
     cursor = db.cursor()
     consultants = cursor.execute("""
         SELECT c.*,
@@ -164,29 +143,19 @@ def create_consultant(
     admin: dict = Depends(require_admin),
     db=Depends(get_db),
 ):
-    """Create a new consultant (admin/manager only)."""
+    """Create a new consultant (admin only)."""
     cursor = db.cursor()
 
-    # Check duplicate email in consultants table
+    # Check duplicate email
     existing = cursor.execute(
         "SELECT id FROM consultants WHERE email = ?", (data.email,)
     ).fetchone()
     if existing:
         raise HTTPException(status_code=400, detail="A consultant with this email already exists")
 
-    # Cross-table check: ensure email not used by a user
-    user_dup = cursor.execute(
-        "SELECT id FROM users WHERE email = ?", (data.email,)
-    ).fetchone()
-    if user_dup:
-        raise HTTPException(status_code=400, detail="This email is already registered as a user")
-
-    # Hash password for consultant login
-    password_hash = hash_password(data.password)
-
     cursor.execute(
-        "INSERT INTO consultants (name, designation, email, password_hash) VALUES (?, ?, ?, ?)",
-        (data.name, data.designation, data.email, password_hash),
+        "INSERT INTO consultants (name, designation, email) VALUES (?, ?, ?)",
+        (data.name, data.designation, data.email),
     )
     db.commit()
 
@@ -209,7 +178,7 @@ def update_consultant(
     admin: dict = Depends(require_admin),
     db=Depends(get_db),
 ):
-    """Update consultant details (admin/manager only)."""
+    """Update consultant details (admin only)."""
     cursor = db.cursor()
     existing = cursor.execute(
         "SELECT * FROM consultants WHERE id = ?", (consultant_id,)
@@ -228,26 +197,15 @@ def update_consultant(
         updates.append("designation = ?")
         params.append(update_data["designation"])
     if "email" in update_data and update_data["email"] is not None:
-        # Check duplicate email in consultants (excluding current)
+        # Check duplicate email (excluding current)
         dup = cursor.execute(
             "SELECT id FROM consultants WHERE email = ? AND id != ?",
             (update_data["email"], consultant_id),
         ).fetchone()
         if dup:
             raise HTTPException(status_code=400, detail="A consultant with this email already exists")
-        # Cross-table check: ensure email not used by a user
-        user_dup = cursor.execute(
-            "SELECT id FROM users WHERE email = ?", (update_data["email"],)
-        ).fetchone()
-        if user_dup:
-            raise HTTPException(status_code=400, detail="This email is already registered as a user")
         updates.append("email = ?")
         params.append(update_data["email"])
-
-    # Handle password change
-    if "password" in update_data and update_data["password"] is not None:
-        updates.append("password_hash = ?")
-        params.append(hash_password(update_data["password"]))
 
     if not updates:
         raise HTTPException(status_code=400, detail="No fields to update")
@@ -269,7 +227,7 @@ def delete_consultant(
     admin: dict = Depends(require_admin),
     db=Depends(get_db),
 ):
-    """Delete a consultant (admin/manager only). Also removes their login access."""
+    """Delete a consultant (admin only)."""
     cursor = db.cursor()
     existing = cursor.execute(
         "SELECT * FROM consultants WHERE id = ?", (consultant_id,)
@@ -328,17 +286,8 @@ def get_agreement_consultants(
     ).fetchone()
     if not agreement:
         raise HTTPException(status_code=404, detail="Agreement not found")
-    # Access check: admin/manager see all; consultant sees assigned; user sees own
-    if current_user["role"] not in ("admin", "manager"):
-        if current_user["role"] == "consultant":
-            assigned = cursor.execute(
-                "SELECT id FROM agreement_consultants WHERE agreement_id = ? AND consultant_id = ?",
-                (agreement_id, current_user.get("consultant_id"))
-            ).fetchone()
-            if not assigned:
-                raise HTTPException(status_code=403, detail="Access denied")
-        elif agreement["user_id"] != current_user["id"]:
-            raise HTTPException(status_code=403, detail="Access denied")
+    if current_user["role"] != "admin" and agreement["user_id"] != current_user["id"]:
+        raise HTTPException(status_code=403, detail="Access denied")
 
     consultants = cursor.execute("""
         SELECT c.id, c.name, c.designation, ac.assigned_at
@@ -365,17 +314,8 @@ def check_has_consultants(
     ).fetchone()
     if not agreement:
         raise HTTPException(status_code=404, detail="Agreement not found")
-    # Access check: admin/manager see all; consultant sees assigned; user sees own
-    if current_user["role"] not in ("admin", "manager"):
-        if current_user["role"] == "consultant":
-            assigned = cursor.execute(
-                "SELECT id FROM agreement_consultants WHERE agreement_id = ? AND consultant_id = ?",
-                (agreement_id, current_user.get("consultant_id"))
-            ).fetchone()
-            if not assigned:
-                raise HTTPException(status_code=403, detail="Access denied")
-        elif agreement["user_id"] != current_user["id"]:
-            raise HTTPException(status_code=403, detail="Access denied")
+    if current_user["role"] != "admin" and agreement["user_id"] != current_user["id"]:
+        raise HTTPException(status_code=403, detail="Access denied")
 
     count = cursor.execute(
         "SELECT COUNT(*) as cnt FROM agreement_consultants WHERE agreement_id = ?",
@@ -400,17 +340,8 @@ def assign_consultants(
     ).fetchone()
     if not agreement:
         raise HTTPException(status_code=404, detail="Agreement not found")
-    # Access check: admin/manager can assign to all; consultant can assign to their agreements; user to own
-    if current_user["role"] not in ("admin", "manager"):
-        if current_user["role"] == "consultant":
-            assigned = cursor.execute(
-                "SELECT id FROM agreement_consultants WHERE agreement_id = ? AND consultant_id = ?",
-                (agreement_id, current_user.get("consultant_id"))
-            ).fetchone()
-            if not assigned:
-                raise HTTPException(status_code=403, detail="Access denied")
-        elif agreement["user_id"] != current_user["id"]:
-            raise HTTPException(status_code=403, detail="Access denied")
+    if current_user["role"] != "admin" and agreement["user_id"] != current_user["id"]:
+        raise HTTPException(status_code=403, detail="Access denied")
 
     # Validate all consultant IDs exist
     for cid in data.consultant_ids:

@@ -294,6 +294,12 @@ def init_db():
         except Exception:
             pass  # Column already exists
 
+    # Migrate email_settings — add sender_name column (display name for From header)
+    try:
+        cursor.execute("ALTER TABLE email_settings ADD COLUMN sender_name TEXT")
+    except Exception:
+        pass  # Column already exists
+
     # Migrate email_log — add email_type column to distinguish client vs consultant emails
     try:
         cursor.execute("ALTER TABLE email_log ADD COLUMN email_type TEXT DEFAULT 'client'")
@@ -373,52 +379,6 @@ def init_db():
 
     # Index on tracking_id for fast pixel lookup
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_email_log_tracking_id ON email_log(tracking_id)")
-
-    # Migrate consultants table — add password_hash column for consultant login
-    try:
-        cursor.execute("ALTER TABLE consultants ADD COLUMN password_hash TEXT")
-    except Exception:
-        pass  # Column already exists
-
-    # Migrate users table — expand role CHECK to include 'manager'
-    try:
-        table_info = cursor.execute("PRAGMA table_info(users)").fetchall()
-        role_col = next((col for col in table_info if col[1] == 'role'), None)
-        if role_col:
-            # Check if 'manager' is already in the schema by trying an insert/rollback
-            # Safer approach: just try inserting a temp row with role='manager'
-            try:
-                cursor.execute("INSERT INTO users (username, email, full_name, password_hash, role) VALUES ('__test_mgr__', '__test_mgr__@test', 'test', 'test', 'manager')")
-                cursor.execute("DELETE FROM users WHERE username = '__test_mgr__'")
-                # If we get here, 'manager' is already allowed — no migration needed
-            except Exception:
-                # 'manager' not allowed — need to rebuild the table
-                cursor.execute("PRAGMA foreign_keys=OFF")
-                cursor.execute("""
-                    CREATE TABLE IF NOT EXISTS users_new (
-                        id INTEGER PRIMARY KEY AUTOINCREMENT,
-                        username TEXT UNIQUE NOT NULL,
-                        email TEXT UNIQUE NOT NULL,
-                        full_name TEXT NOT NULL,
-                        password_hash TEXT NOT NULL,
-                        role TEXT DEFAULT 'user' CHECK(role IN ('admin', 'user', 'manager')),
-                        is_active INTEGER DEFAULT 1,
-                        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                        global_payment_access INTEGER DEFAULT 0
-                    )
-                """)
-                cursor.execute("""
-                    INSERT INTO users_new (id, username, email, full_name, password_hash, role, is_active, created_at, updated_at, global_payment_access)
-                    SELECT id, username, email, full_name, password_hash, role, is_active, created_at, updated_at, global_payment_access
-                    FROM users
-                """)
-                cursor.execute("DROP TABLE users")
-                cursor.execute("ALTER TABLE users_new RENAME TO users")
-                cursor.execute("PRAGMA foreign_keys=ON")
-                conn.commit()
-    except Exception:
-        pass  # Migration already done or not needed
 
     # Create proforma invoices directory
     os.makedirs(PROFORMA_DIR, exist_ok=True)

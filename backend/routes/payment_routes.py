@@ -19,32 +19,20 @@ def get_payments_summary(
     cursor = db.cursor()
 
     # Build query based on role or global payment access
-    if current_user["role"] in ("admin", "manager") or current_user.get("global_payment_access"):
+    if current_user["role"] == "admin" or current_user.get("global_payment_access"):
         query = """
             SELECT p.id as payment_id, p.agreement_id, p.due_date, p.amount, p.status, p.paid_at,
-                   aa.company_name, aa.currency, aa.payment_plans
+                   aa.company_name, aa.currency, aa.payment_plans, a.status as agreement_status
             FROM payments p
             JOIN agreements a ON p.agreement_id = a.id
             LEFT JOIN agreement_analysis aa ON a.id = aa.agreement_id
             ORDER BY p.due_date ASC
         """
         params = []
-    elif current_user["role"] == "consultant":
-        query = """
-            SELECT p.id as payment_id, p.agreement_id, p.due_date, p.amount, p.status, p.paid_at,
-                   aa.company_name, aa.currency, aa.payment_plans
-            FROM payments p
-            JOIN agreements a ON p.agreement_id = a.id
-            LEFT JOIN agreement_analysis aa ON a.id = aa.agreement_id
-            JOIN agreement_consultants ac ON a.id = ac.agreement_id
-            WHERE ac.consultant_id = ?
-            ORDER BY p.due_date ASC
-        """
-        params = [current_user.get("consultant_id")]
     else:
         query = """
             SELECT p.id as payment_id, p.agreement_id, p.due_date, p.amount, p.status, p.paid_at,
-                   aa.company_name, aa.currency, aa.payment_plans
+                   aa.company_name, aa.currency, aa.payment_plans, a.status as agreement_status
             FROM payments p
             JOIN agreements a ON p.agreement_id = a.id
             LEFT JOIN agreement_analysis aa ON a.id = aa.agreement_id
@@ -72,6 +60,7 @@ def get_payments_summary(
             "gst": 0,
             "tds": 0,
             "net": row_dict["amount"],
+            "agreement_status": row_dict.get("agreement_status") or "active",
         }
 
         # Try to match with payment_plans to get plan name, GST, TDS, NET
@@ -96,8 +85,9 @@ def get_payments_summary(
 
         payments.append(payment)
 
-    is_admin_or_manager = current_user["role"] in ("admin", "manager")
-    if is_admin_or_manager:
+    # For admin users: enrich payments with email open tracking status
+    is_admin = current_user["role"] == "admin"
+    if is_admin:
         for p in payments:
             latest_log = cursor.execute("""
                 SELECT opened_at FROM email_log
@@ -156,29 +146,17 @@ def get_upcoming_payments(
     start_str = next_month_start.strftime("%Y-%m-%d")
     end_str = next_month_end.strftime("%Y-%m-%d")
 
-    if current_user["role"] in ("admin", "manager"):
+    if current_user["role"] == "admin":
         query = """
             SELECT p.id as payment_id, p.agreement_id, p.due_date, p.amount, p.status,
                    aa.company_name, aa.currency
             FROM payments p
             JOIN agreements a ON p.agreement_id = a.id
             LEFT JOIN agreement_analysis aa ON a.id = aa.agreement_id
-            WHERE p.status = 'pending' AND p.due_date BETWEEN ? AND ?
+            WHERE p.status = 'pending' AND a.status NOT IN ('terminated') AND p.due_date BETWEEN ? AND ?
             ORDER BY p.due_date ASC
         """
         params = [start_str, end_str]
-    elif current_user["role"] == "consultant":
-        query = """
-            SELECT p.id as payment_id, p.agreement_id, p.due_date, p.amount, p.status,
-                   aa.company_name, aa.currency
-            FROM payments p
-            JOIN agreements a ON p.agreement_id = a.id
-            LEFT JOIN agreement_analysis aa ON a.id = aa.agreement_id
-            JOIN agreement_consultants ac ON a.id = ac.agreement_id
-            WHERE ac.consultant_id = ? AND p.status = 'pending' AND p.due_date BETWEEN ? AND ?
-            ORDER BY p.due_date ASC
-        """
-        params = [current_user.get("consultant_id"), start_str, end_str]
     else:
         query = """
             SELECT p.id as payment_id, p.agreement_id, p.due_date, p.amount, p.status,
@@ -186,7 +164,7 @@ def get_upcoming_payments(
             FROM payments p
             JOIN agreements a ON p.agreement_id = a.id
             LEFT JOIN agreement_analysis aa ON a.id = aa.agreement_id
-            WHERE a.user_id = ? AND p.status = 'pending' AND p.due_date BETWEEN ? AND ?
+            WHERE a.user_id = ? AND p.status = 'pending' AND a.status NOT IN ('terminated') AND p.due_date BETWEEN ? AND ?
             ORDER BY p.due_date ASC
         """
         params = [current_user["id"], start_str, end_str]
@@ -232,16 +210,8 @@ def mark_payment_paid(
     agreement = cursor.execute("SELECT * FROM agreements WHERE id = ?", (agreement_id,)).fetchone()
     if not agreement:
         raise HTTPException(status_code=404, detail="Agreement not found")
-    if current_user["role"] not in ("admin", "manager") and not current_user.get("global_payment_access"):
-        if current_user["role"] == "consultant":
-            assigned = cursor.execute(
-                "SELECT id FROM agreement_consultants WHERE agreement_id = ? AND consultant_id = ?",
-                (agreement_id, current_user.get("consultant_id"))
-            ).fetchone()
-            if not assigned:
-                raise HTTPException(status_code=403, detail="Access denied")
-        elif agreement["user_id"] != current_user["id"]:
-            raise HTTPException(status_code=403, detail="Access denied")
+    if current_user["role"] != "admin" and not current_user.get("global_payment_access") and agreement["user_id"] != current_user["id"]:
+        raise HTTPException(status_code=403, detail="Access denied")
 
     # Toggle status
     current_status = (payment["status"] or "pending").lower()
