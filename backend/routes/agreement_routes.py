@@ -15,6 +15,7 @@ from backend.database import get_db
 from backend.config import UPLOAD_DIR, MAX_FILE_SIZE, MAX_SCANNED_FILE_SIZE, ALLOWED_EXTENSIONS
 from backend.file_utils import extract_text
 from backend.ai_service import analyze_agreement, validate_agreement_text
+from backend.websocket_manager import manager
 
 logger = logging.getLogger(__name__)
 
@@ -439,6 +440,9 @@ def _background_analyze(agreement_id: int, raw_text: str, file_path: str, user_i
                 "message": "Agreement analyzed successfully!"
             }
 
+        # Broadcast real-time update to all connected clients
+        manager.broadcast_sync("agreement_uploaded", {"agreement_id": agreement_id})
+
         logger.info(f"Background analysis completed for agreement {agreement_id}")
 
     except Exception as e:
@@ -676,6 +680,9 @@ async def manual_upload_agreement(
 
         # Generate notifications
         _generate_notifications(cursor, db, current_user["id"], agreement_id, analysis)
+
+        # Broadcast real-time update to all connected clients
+        manager.broadcast_sync("agreement_uploaded", {"agreement_id": agreement_id})
 
         return {
             "message": "Agreement uploaded successfully (manual entry)",
@@ -1091,6 +1098,8 @@ def update_analysis(
             pass
 
     db.commit()
+    # Broadcast real-time update to all connected clients
+    manager.broadcast_sync("agreement_updated", {"agreement_id": agreement_id})
     return {"message": "Analysis updated successfully"}
 
 
@@ -1178,6 +1187,8 @@ def mark_plan_paid(
         )
 
     db.commit()
+    # Broadcast real-time update to all connected clients
+    manager.broadcast_sync("payment_updated", {"agreement_id": agreement_id, "payment_id": matched_payment_id})
     return {"message": f"Payment plan marked as {new_status}", "status": new_status, "plans": plans, "payment_id": matched_payment_id}
 
 
@@ -1201,6 +1212,8 @@ def update_status(
 
     cursor.execute("UPDATE agreements SET status = ? WHERE id = ?", (data.status, agreement_id))
     db.commit()
+    # Broadcast real-time update to all connected clients
+    manager.broadcast_sync("agreement_updated", {"agreement_id": agreement_id})
     return {"message": "Status updated"}
 
 
@@ -1241,6 +1254,8 @@ def terminate_agreement(
     )
 
     db.commit()
+    # Broadcast real-time update to all connected clients
+    manager.broadcast_sync("agreement_updated", {"agreement_id": agreement_id})
     return {"message": f"Agreement with {company} has been terminated successfully."}
 
 
@@ -1280,6 +1295,8 @@ def delete_agreement(
     # Database cascades handle remaining related records (analysis, payments)
     cursor.execute("DELETE FROM agreements WHERE id = ?", (agreement_id,))
     db.commit()
+    # Broadcast real-time update to all connected clients
+    manager.broadcast_sync("agreement_deleted", {"agreement_id": agreement_id})
 
     return {"message": "Agreement deleted successfully"}
 
@@ -1341,4 +1358,6 @@ def update_payment_status(
         (new_status, paid_at, payment_id)
     )
     db.commit()
+    # Broadcast real-time update to all connected clients
+    manager.broadcast_sync("payment_updated", {"agreement_id": agreement["id"], "payment_id": payment_id})
     return {"message": f"Payment marked as {new_status}", "status": new_status}

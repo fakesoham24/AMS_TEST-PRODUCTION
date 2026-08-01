@@ -4906,6 +4906,37 @@
         initUI();
         loadDashboard();
         loadUsers();
+
+        // ==========================================
+        // WebSocket — Real-Time Updates
+        // ==========================================
+        const _liveSocket = new LiveSocket({
+            agreement_uploaded: () => {
+                showToast('New agreement uploaded — refreshing...', 'info');
+                loadDashboard();
+            },
+            agreement_updated: () => {
+                loadDashboard();
+            },
+            agreement_deleted: () => {
+                loadDashboard();
+            },
+            payment_updated: () => {
+                loadDashboard();
+            },
+            user_created: () => {
+                loadDashboard();
+                loadUsers();
+            },
+            user_updated: () => {
+                loadUsers();
+            },
+            user_deleted: () => {
+                loadDashboard();
+                loadUsers();
+            },
+        });
+        _liveSocket.connect();
     </script>
 </body>
 

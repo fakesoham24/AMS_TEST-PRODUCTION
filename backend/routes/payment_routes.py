@@ -3,6 +3,7 @@ from datetime import datetime, timedelta
 from fastapi import APIRouter, Depends, HTTPException
 from backend.auth import get_current_user
 from backend.database import get_db
+from backend.websocket_manager import manager
 
 router = APIRouter(prefix="/api/payments", tags=["Payments"])
 
@@ -262,4 +263,6 @@ def mark_payment_paid(
         )
 
     db.commit()
+    # Broadcast real-time update to all connected clients
+    manager.broadcast_sync("payment_updated", {"agreement_id": agreement_id, "payment_id": payment_id})
     return {"message": f"Payment marked as {new_status}", "status": new_status, "agreement_id": agreement_id, "payment_id": payment_id}

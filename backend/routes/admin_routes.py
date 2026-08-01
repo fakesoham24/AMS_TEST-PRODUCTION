@@ -13,6 +13,7 @@ from backend.config import UPLOAD_DIR
 from backend.email_service import (
     encrypt_value, decrypt_value, get_access_token, send_email,
 )
+from backend.websocket_manager import manager
 
 logger = logging.getLogger(__name__)
 
@@ -400,6 +401,9 @@ def create_user(data: CreateUser, admin: dict = Depends(require_admin), db=Depen
     )
     db.commit()
 
+    # Broadcast real-time update to all connected clients
+    manager.broadcast_sync("user_created", {})
+
     new_user_id = cursor.lastrowid
     return {
         "message": "User created successfully",
@@ -441,6 +445,8 @@ def update_user(user_id: int, data: UserUpdate, admin: dict = Depends(require_ad
         params.append(user_id)
         cursor.execute(f"UPDATE users SET {', '.join(updates)} WHERE id = ?", params)
         db.commit()
+        # Broadcast real-time update to all connected clients
+        manager.broadcast_sync("user_updated", {})
 
     return {"message": "User updated"}
 
@@ -554,5 +560,7 @@ def delete_user(user_id: int, admin: dict = Depends(require_admin), db=Depends(g
 
     cursor.execute("DELETE FROM users WHERE id = ?", (user_id,))
     db.commit()
+    # Broadcast real-time update to all connected clients
+    manager.broadcast_sync("user_deleted", {})
 
     return {"message": "User deleted"}
